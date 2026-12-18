@@ -5,6 +5,8 @@ request them for specific dates, and the owner approves, lends and confirms the
 return. Notifications and overdue reminders run through n8n. Administrators can
 moderate listings and see the health of the automation.
 
+**Live demo:** https://lendloop-swart.vercel.app (see [Live demo](#live-demo) for what to expect)
+
 **Stack:** Next.js 16 (App Router) · React 19 · Clerk (authentication) · Convex
 (database, server functions, scheduling) · n8n (email automation) · Tailwind 4 +
 shadcn/ui · Zod · Vitest · Playwright
@@ -23,7 +25,7 @@ shadcn/ui · Zod · Vitest · Playwright
 8. [Testing](#testing)
 9. [Project structure](#project-structure)
 10. [Design decisions and trade-offs](#design-decisions-and-trade-offs)
-11. [Deployment](#deployment)
+11. [Deployment](#deployment) ([Live demo](#live-demo))
 12. [Further documentation](#further-documentation)
 13. [Known limitations](#known-limitations)
 
@@ -403,9 +405,46 @@ docker-compose.yml      Local n8n
 
 ## Deployment
 
-Not deployed yet (see Known limitations). It needs accounts that only the owner
-can create: Convex, Vercel, a Clerk production instance with a domain, and an n8n host.
-The steps:
+### Live demo
+
+**https://lendloop-swart.vercel.app**
+
+| Piece | Where it runs |
+| --- | --- |
+| Next.js app | Vercel, built with `npx convex deploy --cmd 'npm run build'` |
+| Data and server functions | Convex production deployment |
+| Authentication | Clerk **development** instance (no custom domain) |
+| n8n workflows | Render free tier, from [`render.yaml`](render.yaml) and [`n8n/render/`](n8n/render/) |
+
+**Try it:** sign up with any email address. Open a second account in a
+private window to play both sides: list a tool as one user, request it as
+the other, then approve, hand back and confirm the return. Each loan page
+shows the automation activity that n8n wrote back. Admin features are
+not open to sign-ups. They are shown in the [screenshots](#screenshots),
+and I can grant admin access to a reviewer on request.
+
+**What to expect:**
+
+- **Clerk development instance.** You'll see a development banner on
+  sign-in, and Clerk's dev usage limits apply. A production instance
+  needs a custom domain (see step 2 below).
+- **n8n cold starts.** Render's free tier sleeps idle services. The
+  keep-alive cron in [`convex/keepalive.ts`](convex/keepalive.ts) (on when
+  `N8N_KEEPALIVE=true`) pings n8n's `/healthz` every 10 minutes to keep it awake. If n8n is still
+  asleep, the first notification can take a minute. Nothing is lost:
+  events wait in the Convex outbox and are retried.
+- **No persistent n8n storage.** The free tier has no disk, so the image
+  imports and publishes the workflows on every boot, and n8n's execution
+  history resets when it restarts.
+- **Email.** Email is sent through Resend when `RESEND_API_KEY` is set on
+  the n8n service. Without it, delivery is mocked and logged. Either way
+  the result is written back and shown on the loan page.
+- The n8n editor URL isn't published here on purpose.
+
+### Deploying your own copy
+
+The production setup the demo stops short of (a Clerk production instance
+on your own domain, and paid hosting for n8n) looks like this:
 
 1. **Convex.** Run `npx convex login`. Create a production deployment and set its env:
    `npx convex env set --prod CLERK_JWT_ISSUER_DOMAIN https://clerk.<your-domain>`, plus
@@ -446,8 +485,9 @@ are re-driven automatically.
 
 ## Known limitations
 
-- **Not deployed yet.** Everything runs locally: a Convex local backend, n8n in
-  Docker, and a Clerk development instance.
+- **The live demo is not a production deployment.** It uses a Clerk
+  development instance and free-tier n8n on Render, which has cold starts and
+  no persistent storage. See [Live demo](#live-demo).
 - **Admin roles are managed from the terminal.** There's no UI to promote
   another admin. The schema and audit log already include a `set_role` action,
   ready for it.
