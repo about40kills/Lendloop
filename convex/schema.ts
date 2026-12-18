@@ -72,6 +72,7 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_clerkId", ["clerkId"])
+    .index("by_email", ["email"])
     .index("by_role", ["role"]),
 
   tools: defineTable({
