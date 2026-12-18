@@ -80,7 +80,7 @@ Transitions are defined once in `convex/lib/domain.ts` (`canTransition`) and enf
 ## Notification pipeline (transactional outbox)
 
 1. A loan mutation calls `enqueueLoanNotification`, which inserts an outbox row and an activity row **in the same transaction** as the state change, then schedules `notifications.deliver`. The event ID is `notify:{eventType}:{loanId}`, so a second enqueue is a no-op.
-2. `deliver` (an action) claims the row with a 2-minute lease, signs the canonical JSON and POSTs it to n8n with a 10s timeout.
+2. `deliver` (an action) claims the row with a 2-minute lease, signs the canonical JSON and POSTs it to n8n with a 30s timeout.
 3. Success needs HTTP 2xx **and** `{status:"sent"}` from n8n. Otherwise the row goes to `failed` with backoff `30s·2^(n-1)`. After 5 attempts it is `dead` and appears in the admin dashboard with a Retry button.
 4. A cron re-drives due `failed` rows and expired `sending` leases every 5 minutes, so a crash between steps can't strand a notification.
 

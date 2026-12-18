@@ -42,9 +42,25 @@ services:
       # past the default 30s grant-token TTL.
       - key: N8N_RUNNERS_GRANT_TOKEN_TTL
         value: "300"
-      # 512 MB instance: keep Node's heap below the limit.
+      # 512 MB instance. Measured locally under --memory=512m --cpus=0.1:
+      # with a 384 MB heap cap the main process reached ~414 MB RSS during
+      # startup, and the Code-node task runner (a second Node process) pushed
+      # the container over the limit (OOM kill, crash loop). A 224 MB cap is
+      # too small (live heap ~222 MB -> heap OOM). Loading only the node types
+      # the workflows use, a 288 MB main heap and a 64 MB runner heap stay up,
+      # idling at ~420-455 MB.
       - key: NODE_OPTIONS
-        value: --max-old-space-size=384
+        value: --max-old-space-size=288
+      - key: N8N_RUNNERS_MAX_OLD_SPACE_SIZE
+        value: "64"
+      # Must list every node type used in n8n/workflows/*.json
+      # (tests/unit/n8n-workflows.test.ts checks this).
+      - key: NODES_INCLUDE
+        value: '["n8n-nodes-base.code","n8n-nodes-base.errorTrigger","n8n-nodes-base.httpRequest","n8n-nodes-base.if","n8n-nodes-base.manualTrigger","n8n-nodes-base.respondToWebhook","n8n-nodes-base.scheduleTrigger","n8n-nodes-base.splitOut","n8n-nodes-base.webhook"]'
+      - key: N8N_TEMPLATES_ENABLED
+        value: "false"
+      - key: N8N_VERSION_NOTIFICATIONS_ENABLED
+        value: "false"
       - key: LENDLOOP_CONVEX_SITE_URL
         value: https://silent-tapir-717.convex.site
       - key: EMAIL_FROM_ADDRESS

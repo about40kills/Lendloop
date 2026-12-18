@@ -6,7 +6,7 @@
  *                    concurrent runs can never send the same event twice
  *     2. load      — resolve the recipient's first name + email at send time
  *                    (contact details are never stored in the outbox)
- *     3. POST      — canonical JSON, HMAC-signed, 10s timeout
+ *     3. POST      — canonical JSON, HMAC-signed, 30s timeout
  *     4. record    — delivered, or failed with exponential backoff
  *                    (30s, 1m, 2m, 4m, 8m), then "dead" for manual recovery
  *
@@ -22,7 +22,8 @@ export const MAX_ATTEMPTS = 5;
 const BASE_BACKOFF_MS = 30_000;
 /** A "sending" claim older than this is assumed to have crashed. */
 export const SENDING_LEASE_MS = 2 * 60_000;
-const REQUEST_TIMEOUT_MS = 10_000;
+/** Generous: a free-tier n8n host (0.1 CPU) can take ~20s to answer. */
+const REQUEST_TIMEOUT_MS = 30_000;
 
 export function backoffMs(attempt: number): number {
   return BASE_BACKOFF_MS * 2 ** Math.max(0, attempt - 1);
