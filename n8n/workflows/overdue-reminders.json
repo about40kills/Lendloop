@@ -1,0 +1,236 @@
+{
+  "id": "LendLoopOverdue1",
+  "name": "LendLoop · Overdue reminders",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "errorWorkflow": "LendLoopErrors01"
+  },
+  "nodes": [
+    {
+      "id": "347c36e6-b42d-40ce-a96a-0de4f399528e",
+      "name": "Daily at 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "54b28adb-bab2-4d9e-af8e-856a88ae2326",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "91deb528-d233-45af-a0fe-d4b7109b78e2",
+      "name": "Sign overdue query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ---- shared helpers (prepended to every Code node by build-workflows.mjs) ----\nconst crypto = require('crypto');\n\n/** Same canonical JSON as convex/lib/hmac.ts: keys sorted recursively. */\nfunction canonicalJson(value) {\n  const sort = (v) =>\n    Array.isArray(v)\n      ? v.map(sort)\n      : v && typeof v === 'object'\n        ? Object.keys(v).sort().reduce((o, k) => { if (v[k] !== undefined) o[k] = sort(v[k]); return o; }, {})\n        : v;\n  return JSON.stringify(sort(value));\n}\n\n/** HMAC-SHA256 over `${timestamp}.${body}`, as documented in docs/SECURITY.md. */\nfunction sign(secret, body) {\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\n  return { timestamp, signature: `sha256=${digest}` };\n}\n\n/** Build a signed request for the Convex HTTP API (fresh requestId = replay nonce). */\nfunction signedConvexRequest(payload) {\n  const secret = $env.LENDLOOP_INBOUND_SECRET;\n  if (!secret) throw new Error('LENDLOOP_INBOUND_SECRET is not configured');\n  const body = canonicalJson({ requestId: `n8n-${crypto.randomUUID()}`, ...payload });\n  return { body, ...sign(secret, body) };\n}\n\n/** Never put full addresses in execution logs. */\nfunction maskEmail(email) {\n  const [user, domain] = String(email).split('@');\n  return `${user.slice(0, 1)}***@${domain}`;\n}\n\n/**\n * Deliver an email via Resend, or record a mock delivery when no API key is\n * configured. Retries transient failures (3 attempts, 1s/2s backoff).\n */\nasync function deliverEmail(helpers, { to, subject, text, idempotencyKey }) {\n  const apiKey = $env.RESEND_API_KEY;\n  if (!apiKey) {\n    return { status: 'sent', provider: 'mock', preview: { to: maskEmail(to), subject } };\n  }\n  const from = $env.EMAIL_FROM_ADDRESS || 'LendLoop <onboarding@resend.dev>';\n  let lastError = 'unknown';\n  for (let attempt = 1; attempt <= 3; attempt++) {\n    try {\n      await helpers.httpRequest({\n        method: 'POST',\n        url: 'https://api.resend.com/emails',\n        headers: { Authorization: `Bearer ${apiKey}`, 'Idempotency-Key': idempotencyKey },\n        body: { from, to: [to], subject, text },\n        json: true,\n        timeout: 10000,\n      });\n      return { status: 'sent', provider: 'resend' };\n    } catch (err) {\n      const code = err.httpCode || err.statusCode || err.code || 'network';\n      lastError = `Email provider error (${code})`;\n      // 4xx other than 429 will not succeed on retry.\n      if (/^4\\d\\d$/.test(String(code)) && String(code) !== '429') break;\n      if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt));\n    }\n  }\n  return { status: 'failed', provider: 'resend', errorMessage: lastError };\n}\n// ---- end shared helpers ----\n\n// Builds a signed request asking Convex which loans are due a reminder.\nreturn [{ json: signedConvexRequest({}) }];\n"
+      }
+    },
+    {
+      "id": "ab9072d4-60d1-4d2b-a44c-bac6ad9db32e",
+      "name": "Fetch overdue loans (Convex)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/n8n/overdue-loans",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "bd470fbc-4f2e-4457-a8e0-242f1f55e134",
+      "name": "One item per loan",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "fieldToSplitOut": "loans",
+        "include": "noOtherFields",
+        "options": {}
+      }
+    },
+    {
+      "id": "5a52cfca-3ec9-46f5-a53f-a0189323ec67",
+      "name": "Send reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ---- shared helpers (prepended to every Code node by build-workflows.mjs) ----\nconst crypto = require('crypto');\n\n/** Same canonical JSON as convex/lib/hmac.ts: keys sorted recursively. */\nfunction canonicalJson(value) {\n  const sort = (v) =>\n    Array.isArray(v)\n      ? v.map(sort)\n      : v && typeof v === 'object'\n        ? Object.keys(v).sort().reduce((o, k) => { if (v[k] !== undefined) o[k] = sort(v[k]); return o; }, {})\n        : v;\n  return JSON.stringify(sort(value));\n}\n\n/** HMAC-SHA256 over `${timestamp}.${body}`, as documented in docs/SECURITY.md. */\nfunction sign(secret, body) {\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\n  return { timestamp, signature: `sha256=${digest}` };\n}\n\n/** Build a signed request for the Convex HTTP API (fresh requestId = replay nonce). */\nfunction signedConvexRequest(payload) {\n  const secret = $env.LENDLOOP_INBOUND_SECRET;\n  if (!secret) throw new Error('LENDLOOP_INBOUND_SECRET is not configured');\n  const body = canonicalJson({ requestId: `n8n-${crypto.randomUUID()}`, ...payload });\n  return { body, ...sign(secret, body) };\n}\n\n/** Never put full addresses in execution logs. */\nfunction maskEmail(email) {\n  const [user, domain] = String(email).split('@');\n  return `${user.slice(0, 1)}***@${domain}`;\n}\n\n/**\n * Deliver an email via Resend, or record a mock delivery when no API key is\n * configured. Retries transient failures (3 attempts, 1s/2s backoff).\n */\nasync function deliverEmail(helpers, { to, subject, text, idempotencyKey }) {\n  const apiKey = $env.RESEND_API_KEY;\n  if (!apiKey) {\n    return { status: 'sent', provider: 'mock', preview: { to: maskEmail(to), subject } };\n  }\n  const from = $env.EMAIL_FROM_ADDRESS || 'LendLoop <onboarding@resend.dev>';\n  let lastError = 'unknown';\n  for (let attempt = 1; attempt <= 3; attempt++) {\n    try {\n      await helpers.httpRequest({\n        method: 'POST',\n        url: 'https://api.resend.com/emails',\n        headers: { Authorization: `Bearer ${apiKey}`, 'Idempotency-Key': idempotencyKey },\n        body: { from, to: [to], subject, text },\n        json: true,\n        timeout: 10000,\n      });\n      return { status: 'sent', provider: 'resend' };\n    } catch (err) {\n      const code = err.httpCode || err.statusCode || err.code || 'network';\n      lastError = `Email provider error (${code})`;\n      // 4xx other than 429 will not succeed on retry.\n      if (/^4\\d\\d$/.test(String(code)) && String(code) !== '429') break;\n      if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt));\n    }\n  }\n  return { status: 'failed', provider: 'resend', errorMessage: lastError };\n}\n// ---- end shared helpers ----\n\n// Sends one reminder per overdue loan, then prepares a signed write-back\n// for each. A reminder is only reported \"sent\" after delivery succeeded.\n// Keys already delivered by this workflow are not re-sent (protects against\n// a lost write-back causing a duplicate email on the next run).\nconst store = $getWorkflowStaticData('global');\nstore.sentReminders = store.sentReminders || {};\n\nconst results = [];\nfor (const item of $input.all()) {\n  const loan = item.json;\n  let outcome;\n  if (store.sentReminders[loan.idempotencyKey]) {\n    outcome = { status: 'sent', provider: store.sentReminders[loan.idempotencyKey], alreadyDelivered: true };\n  } else {\n    const days = loan.daysOverdue === 1 ? '1 day' : `${loan.daysOverdue} days`;\n    outcome = await deliverEmail(this.helpers, {\n      to: loan.borrower.email,\n      subject: `Reminder: the ${loan.toolName} is ${days} overdue`,\n      text:\n        `Hi ${loan.borrower.firstName},\\n\\nThe ${loan.toolName} you borrowed was due back on ${loan.endDate} ` +\n        `(${days} ago). Please return it to its owner and let them confirm the return in LendLoop.\\n\\n— LendLoop`,\n      idempotencyKey: loan.idempotencyKey,\n    });\n    if (outcome.status === 'sent') store.sentReminders[loan.idempotencyKey] = outcome.provider;\n  }\n\n  const writeBack = signedConvexRequest({\n    loanId: loan.loanId,\n    period: loan.period,\n    idempotencyKey: loan.idempotencyKey,\n    status: outcome.status,\n    provider: outcome.provider,\n    errorMessage: outcome.errorMessage,\n  });\n  results.push({ json: { ...writeBack, summary: { idempotencyKey: loan.idempotencyKey, ...outcome } } });\n}\n\nconst keys = Object.keys(store.sentReminders);\nif (keys.length > 5000) keys.slice(0, keys.length - 5000).forEach((k) => delete store.sentReminders[k]);\nreturn results;\n"
+      }
+    },
+    {
+      "id": "0428f1e9-62ed-41d0-a40d-883f14f3884e",
+      "name": "Write back result (Convex)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/n8n/reminder-result",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Daily at 09:00": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign overdue query": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans (Convex)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans (Convex)": {
+      "main": [
+        [
+          {
+            "node": "One item per loan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per loan": {
+      "main": [
+        [
+          {
+            "node": "Send reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reminders": {
+      "main": [
+        [
+          {
+            "node": "Write back result (Convex)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

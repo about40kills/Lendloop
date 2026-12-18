@@ -1,0 +1,178 @@
+{
+  "id": "LendLoopNotify01",
+  "name": "LendLoop · Request notification",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "errorWorkflow": "LendLoopErrors01"
+  },
+  "nodes": [
+    {
+      "id": "c7f12b7d-bc85-4903-a5e7-359a8efe8ccf",
+      "name": "Webhook: LendLoop event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-notify",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "3646bfd1-456b-4d2d-ac2f-bbddaed0854d"
+    },
+    {
+      "id": "36998d7b-86a3-4ea9-a844-a4a90cfed145",
+      "name": "Verify HMAC & validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ---- shared helpers (prepended to every Code node by build-workflows.mjs) ----\nconst crypto = require('crypto');\n\n/** Same canonical JSON as convex/lib/hmac.ts: keys sorted recursively. */\nfunction canonicalJson(value) {\n  const sort = (v) =>\n    Array.isArray(v)\n      ? v.map(sort)\n      : v && typeof v === 'object'\n        ? Object.keys(v).sort().reduce((o, k) => { if (v[k] !== undefined) o[k] = sort(v[k]); return o; }, {})\n        : v;\n  return JSON.stringify(sort(value));\n}\n\n/** HMAC-SHA256 over `${timestamp}.${body}`, as documented in docs/SECURITY.md. */\nfunction sign(secret, body) {\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\n  return { timestamp, signature: `sha256=${digest}` };\n}\n\n/** Build a signed request for the Convex HTTP API (fresh requestId = replay nonce). */\nfunction signedConvexRequest(payload) {\n  const secret = $env.LENDLOOP_INBOUND_SECRET;\n  if (!secret) throw new Error('LENDLOOP_INBOUND_SECRET is not configured');\n  const body = canonicalJson({ requestId: `n8n-${crypto.randomUUID()}`, ...payload });\n  return { body, ...sign(secret, body) };\n}\n\n/** Never put full addresses in execution logs. */\nfunction maskEmail(email) {\n  const [user, domain] = String(email).split('@');\n  return `${user.slice(0, 1)}***@${domain}`;\n}\n\n/**\n * Deliver an email via Resend, or record a mock delivery when no API key is\n * configured. Retries transient failures (3 attempts, 1s/2s backoff).\n */\nasync function deliverEmail(helpers, { to, subject, text, idempotencyKey }) {\n  const apiKey = $env.RESEND_API_KEY;\n  if (!apiKey) {\n    return { status: 'sent', provider: 'mock', preview: { to: maskEmail(to), subject } };\n  }\n  const from = $env.EMAIL_FROM_ADDRESS || 'LendLoop <onboarding@resend.dev>';\n  let lastError = 'unknown';\n  for (let attempt = 1; attempt <= 3; attempt++) {\n    try {\n      await helpers.httpRequest({\n        method: 'POST',\n        url: 'https://api.resend.com/emails',\n        headers: { Authorization: `Bearer ${apiKey}`, 'Idempotency-Key': idempotencyKey },\n        body: { from, to: [to], subject, text },\n        json: true,\n        timeout: 10000,\n      });\n      return { status: 'sent', provider: 'resend' };\n    } catch (err) {\n      const code = err.httpCode || err.statusCode || err.code || 'network';\n      lastError = `Email provider error (${code})`;\n      // 4xx other than 429 will not succeed on retry.\n      if (/^4\\d\\d$/.test(String(code)) && String(code) !== '429') break;\n      if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt));\n    }\n  }\n  return { status: 'failed', provider: 'resend', errorMessage: lastError };\n}\n// ---- end shared helpers ----\n\n// Verifies an incoming LendLoop notification event:\n// HMAC signature, timestamp window, payload schema, and duplicate eventIds.\nconst MAX_SKEW_SECONDS = 300;\nconst EVENT_TYPES = ['borrow_request_created', 'borrow_request_approved', 'borrow_request_declined', 'loan_returned'];\n\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst reject = (httpStatus, reason) => [{ json: { valid: false, httpStatus, reason } }];\n\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret) return reject(503, 'not_configured');\n\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'];\nif (!timestamp || !signature) return reject(401, 'missing_signature');\nif (!/^\\d{9,11}$/.test(timestamp)) return reject(401, 'bad_timestamp');\nif (Math.abs(Date.now() / 1000 - Number(timestamp)) > MAX_SKEW_SECONDS) return reject(401, 'expired');\n\n// Convex signs canonical JSON, so re-canonicalising the parsed body\n// reproduces the exact signed bytes.\nconst body = canonicalJson(item.body);\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\nconst a = Buffer.from(expected);\nconst b = Buffer.from(String(signature));\nif (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return reject(401, 'bad_signature');\n\n// Schema validation (after authentication, so unauthenticated callers learn nothing).\nconst e = item.body || {};\nconst str = (s, max) => typeof s === 'string' && s.length > 0 && s.length <= max;\nconst date = (s) => typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(s);\nconst valid =\n  str(e.eventId, 100) &&\n  EVENT_TYPES.includes(e.eventType) &&\n  e.loan && str(e.loan.id, 64) && str(e.loan.toolName, 100) && date(e.loan.startDate) && date(e.loan.endDate) &&\n  e.recipient && str(e.recipient.email, 254) && /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(e.recipient.email);\nif (!valid) return reject(400, 'invalid_payload');\n\n// Idempotency: if this eventId was already delivered (e.g. Convex retried\n// after losing our response), acknowledge without sending again.\nconst store = $getWorkflowStaticData('global');\nstore.sentEvents = store.sentEvents || {};\nconst previous = store.sentEvents[e.eventId];\nreturn [{ json: { valid: true, duplicate: !!previous, previousProvider: previous || null, event: e } }];\n"
+      }
+    },
+    {
+      "id": "b09e155f-aca7-499d-a921-a82627eee4dc",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0e21f365-d711-4468-ae90-4e2780cdda38",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a3adb19f-f00b-4119-a3e3-baa481b7f337",
+      "name": "Compose & deliver email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// ---- shared helpers (prepended to every Code node by build-workflows.mjs) ----\nconst crypto = require('crypto');\n\n/** Same canonical JSON as convex/lib/hmac.ts: keys sorted recursively. */\nfunction canonicalJson(value) {\n  const sort = (v) =>\n    Array.isArray(v)\n      ? v.map(sort)\n      : v && typeof v === 'object'\n        ? Object.keys(v).sort().reduce((o, k) => { if (v[k] !== undefined) o[k] = sort(v[k]); return o; }, {})\n        : v;\n  return JSON.stringify(sort(value));\n}\n\n/** HMAC-SHA256 over `${timestamp}.${body}`, as documented in docs/SECURITY.md. */\nfunction sign(secret, body) {\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\n  return { timestamp, signature: `sha256=${digest}` };\n}\n\n/** Build a signed request for the Convex HTTP API (fresh requestId = replay nonce). */\nfunction signedConvexRequest(payload) {\n  const secret = $env.LENDLOOP_INBOUND_SECRET;\n  if (!secret) throw new Error('LENDLOOP_INBOUND_SECRET is not configured');\n  const body = canonicalJson({ requestId: `n8n-${crypto.randomUUID()}`, ...payload });\n  return { body, ...sign(secret, body) };\n}\n\n/** Never put full addresses in execution logs. */\nfunction maskEmail(email) {\n  const [user, domain] = String(email).split('@');\n  return `${user.slice(0, 1)}***@${domain}`;\n}\n\n/**\n * Deliver an email via Resend, or record a mock delivery when no API key is\n * configured. Retries transient failures (3 attempts, 1s/2s backoff).\n */\nasync function deliverEmail(helpers, { to, subject, text, idempotencyKey }) {\n  const apiKey = $env.RESEND_API_KEY;\n  if (!apiKey) {\n    return { status: 'sent', provider: 'mock', preview: { to: maskEmail(to), subject } };\n  }\n  const from = $env.EMAIL_FROM_ADDRESS || 'LendLoop <onboarding@resend.dev>';\n  let lastError = 'unknown';\n  for (let attempt = 1; attempt <= 3; attempt++) {\n    try {\n      await helpers.httpRequest({\n        method: 'POST',\n        url: 'https://api.resend.com/emails',\n        headers: { Authorization: `Bearer ${apiKey}`, 'Idempotency-Key': idempotencyKey },\n        body: { from, to: [to], subject, text },\n        json: true,\n        timeout: 10000,\n      });\n      return { status: 'sent', provider: 'resend' };\n    } catch (err) {\n      const code = err.httpCode || err.statusCode || err.code || 'network';\n      lastError = `Email provider error (${code})`;\n      // 4xx other than 429 will not succeed on retry.\n      if (/^4\\d\\d$/.test(String(code)) && String(code) !== '429') break;\n      if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt));\n    }\n  }\n  return { status: 'failed', provider: 'resend', errorMessage: lastError };\n}\n// ---- end shared helpers ----\n\n// Composes the email for the event and delivers it (Resend or mock).\nconst { event, duplicate, previousProvider } = $input.first().json;\nif (duplicate) {\n  return [{ json: { status: 'sent', provider: previousProvider, eventId: event.eventId, duplicate: true } }];\n}\n\nconst name = event.recipient.firstName || 'there';\nconst tool = event.loan.toolName;\nconst dates = event.loan.startDate === event.loan.endDate\n  ? event.loan.startDate\n  : `${event.loan.startDate} to ${event.loan.endDate}`;\nconst link = event.loan.url;\n\nconst TEMPLATES = {\n  borrow_request_created: [\n    `New request to borrow your ${tool}`,\n    `Hi ${name},\\n\\nA neighbor would like to borrow your ${tool} for ${dates}.\\nApprove or decline it here: ${link}\\n\\n— LendLoop`,\n  ],\n  borrow_request_approved: [\n    `Your request for the ${tool} was approved`,\n    `Hi ${name},\\n\\nGood news: your request to borrow the ${tool} for ${dates} was approved.\\nDetails: ${link}\\n\\n— LendLoop`,\n  ],\n  borrow_request_declined: [\n    `Your request for the ${tool} was declined`,\n    `Hi ${name},\\n\\nUnfortunately your request to borrow the ${tool} for ${dates} was declined.\\nYou can browse other tools on LendLoop.\\n\\n— LendLoop`,\n  ],\n  loan_returned: [\n    `Return confirmed: ${tool}`,\n    `Hi ${name},\\n\\nThe owner confirmed you returned the ${tool}. Thanks for being a great neighbor!\\n\\n— LendLoop`,\n  ],\n};\nconst [subject, text] = TEMPLATES[event.eventType];\n\nconst result = await deliverEmail(this.helpers, {\n  to: event.recipient.email,\n  subject,\n  text,\n  idempotencyKey: event.eventId,\n});\n\nif (result.status === 'sent') {\n  const store = $getWorkflowStaticData('global');\n  store.sentEvents = store.sentEvents || {};\n  store.sentEvents[event.eventId] = result.provider;\n  const keys = Object.keys(store.sentEvents);\n  if (keys.length > 2000) delete store.sentEvents[keys[0]]; // bounded memory\n}\n\nreturn [{ json: { ...result, eventId: event.eventId, eventType: event.eventType } }];\n"
+      }
+    },
+    {
+      "id": "a522e7bc-b1a2-4238-a28e-0e186ff1e59a",
+      "name": "Respond: delivery result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $json.status, provider: $json.provider, eventId: $json.eventId, duplicate: $json.duplicate === true, errorMessage: $json.errorMessage }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "766e8349-f3d5-452f-a9af-293d090fb377",
+      "name": "Respond: rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'rejected', reason: $json.reason }) }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: LendLoop event": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC & validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC & validate": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Compose & deliver email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose & deliver email": {
+      "main": [
+        [
+          {
+            "node": "Respond: delivery result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

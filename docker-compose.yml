@@ -1,0 +1,43 @@
+# Local n8n for LendLoop automation.
+#   Start:  docker compose up -d
+#   Stop:   docker compose down        (data persists in the n8n_data volume)
+#   Reset:  docker compose down -v     (DELETES workflows, credentials, history)
+#
+# All secrets come from .env.n8n (git-ignored). See .env.n8n.example.
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:-3.6.8}
+    container_name: lendloop-n8n
+    restart: unless-stopped
+    ports:
+      # Bound to localhost only: the editor is never exposed on your network.
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
+    env_file:
+      - .env.n8n
+    environment:
+      N8N_HOST: localhost
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: http
+      WEBHOOK_URL: http://localhost:${N8N_PORT:-5678}/
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-UTC}
+      TZ: ${GENERIC_TIMEZONE:-UTC}
+      # Workflows read their secrets from env vars (never stored in exported JSON).
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # Code nodes need Node's crypto module for HMAC-SHA256.
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_RUNNERS_ENABLED: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      # Keep execution history bounded and free of stale personal data.
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+      - ./n8n/test:/workflows-test:ro
+    extra_hosts:
+      # Lets n8n reach a Convex backend running on the host (local dev).
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  n8n_data:

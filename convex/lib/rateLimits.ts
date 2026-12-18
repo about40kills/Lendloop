@@ -12,6 +12,9 @@ export const rateLimiter = new RateLimiter(components.rateLimiter, {
   createTool: { kind: "token bucket", rate: 20, period: HOUR, capacity: 5 },
   requestLoan: { kind: "token bucket", rate: 30, period: HOUR, capacity: 5 },
   loanAction: { kind: "token bucket", rate: 60, period: MINUTE, capacity: 20 },
+  // Global limit on the n8n server-to-server endpoints (checked before HMAC
+  // verification so a flood of bad requests can't burn unbounded compute).
+  n8nInbound: { kind: "fixed window", rate: 600, period: MINUTE },
 });
 
 export type RateLimitName = "createTool" | "requestLoan" | "loanAction";

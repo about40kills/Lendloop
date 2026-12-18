@@ -13,6 +13,8 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "convex/_generated/**",
+    // n8n Code-node bodies: top-level return + n8n globals ($input, $env).
+    "n8n/src/**",
     "playwright-report/**",
     "test-results/**",
   ]),

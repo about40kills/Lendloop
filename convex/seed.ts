@@ -4,7 +4,9 @@
  * Every record is flagged `isSample: true` so it is never confused with real
  * users, and `seed:clearSampleData` removes it again.
  */
+import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
+import { addDaysIso, todayIso } from "./lib/domain";
 import type { Id } from "./_generated/dataModel";
 import type { ToolCategory, ToolCondition } from "./lib/domain";
 
@@ -98,5 +100,22 @@ export const clearSampleData = internalMutation({
       }
     }
     return { removed };
+  },
+});
+
+/**
+ * Dev/demo helper: shift an APPROVED loan's dates into the past so it is
+ * `daysOverdue` days overdue. Internal only (CLI / dashboard).
+ *   npx convex run seed:makeLoanOverdue '{"loanId":"...","daysOverdue":3}'
+ */
+export const makeLoanOverdue = internalMutation({
+  args: { loanId: v.id("loans"), daysOverdue: v.number() },
+  handler: async (ctx, { loanId, daysOverdue }) => {
+    const loan = await ctx.db.get("loans", loanId);
+    if (!loan || loan.status !== "approved") throw new Error("Loan must exist and be approved.");
+    const endDate = addDaysIso(todayIso(), -Math.max(1, Math.floor(daysOverdue)));
+    const startDate = addDaysIso(endDate, -2);
+    await ctx.db.patch("loans", loanId, { startDate, endDate, updatedAt: Date.now() });
+    return { startDate, endDate };
   },
 });

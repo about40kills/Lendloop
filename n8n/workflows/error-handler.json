@@ -1,0 +1,102 @@
+{
+  "id": "LendLoopErrors01",
+  "name": "LendLoop · Error handler",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "nodes": [
+    {
+      "id": "b0ddb3d7-bf85-4360-a4b1-a3a90207d201",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "09689716-1818-47cc-a051-dfdf48df8db7",
+      "name": "Summarize & sign",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// ---- shared helpers (prepended to every Code node by build-workflows.mjs) ----\nconst crypto = require('crypto');\n\n/** Same canonical JSON as convex/lib/hmac.ts: keys sorted recursively. */\nfunction canonicalJson(value) {\n  const sort = (v) =>\n    Array.isArray(v)\n      ? v.map(sort)\n      : v && typeof v === 'object'\n        ? Object.keys(v).sort().reduce((o, k) => { if (v[k] !== undefined) o[k] = sort(v[k]); return o; }, {})\n        : v;\n  return JSON.stringify(sort(value));\n}\n\n/** HMAC-SHA256 over `${timestamp}.${body}`, as documented in docs/SECURITY.md. */\nfunction sign(secret, body) {\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const digest = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\n  return { timestamp, signature: `sha256=${digest}` };\n}\n\n/** Build a signed request for the Convex HTTP API (fresh requestId = replay nonce). */\nfunction signedConvexRequest(payload) {\n  const secret = $env.LENDLOOP_INBOUND_SECRET;\n  if (!secret) throw new Error('LENDLOOP_INBOUND_SECRET is not configured');\n  const body = canonicalJson({ requestId: `n8n-${crypto.randomUUID()}`, ...payload });\n  return { body, ...sign(secret, body) };\n}\n\n/** Never put full addresses in execution logs. */\nfunction maskEmail(email) {\n  const [user, domain] = String(email).split('@');\n  return `${user.slice(0, 1)}***@${domain}`;\n}\n\n/**\n * Deliver an email via Resend, or record a mock delivery when no API key is\n * configured. Retries transient failures (3 attempts, 1s/2s backoff).\n */\nasync function deliverEmail(helpers, { to, subject, text, idempotencyKey }) {\n  const apiKey = $env.RESEND_API_KEY;\n  if (!apiKey) {\n    return { status: 'sent', provider: 'mock', preview: { to: maskEmail(to), subject } };\n  }\n  const from = $env.EMAIL_FROM_ADDRESS || 'LendLoop <onboarding@resend.dev>';\n  let lastError = 'unknown';\n  for (let attempt = 1; attempt <= 3; attempt++) {\n    try {\n      await helpers.httpRequest({\n        method: 'POST',\n        url: 'https://api.resend.com/emails',\n        headers: { Authorization: `Bearer ${apiKey}`, 'Idempotency-Key': idempotencyKey },\n        body: { from, to: [to], subject, text },\n        json: true,\n        timeout: 10000,\n      });\n      return { status: 'sent', provider: 'resend' };\n    } catch (err) {\n      const code = err.httpCode || err.statusCode || err.code || 'network';\n      lastError = `Email provider error (${code})`;\n      // 4xx other than 429 will not succeed on retry.\n      if (/^4\\d\\d$/.test(String(code)) && String(code) !== '429') break;\n      if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt));\n    }\n  }\n  return { status: 'failed', provider: 'resend', errorMessage: lastError };\n}\n// ---- end shared helpers ----\n\n// Turns an Error Trigger payload into a minimal, sanitised report for Convex.\n// Never forwards input data, headers or secrets — only names, IDs and a\n// truncated error message.\nconst e = $input.first().json;\nconst message = String(\n  (e.execution && e.execution.error && e.execution.error.message) ||\n  (e.trigger && e.trigger.error && e.trigger.error.message) ||\n  'Unknown error',\n)\n  .replace(/https?:\\/\\/\\S+/g, '[url]')\n  .replace(/[a-f0-9]{32,}/gi, '[redacted]')\n  .slice(0, 300);\n\nconst report = {\n  workflowName: String((e.workflow && e.workflow.name) || 'unknown').slice(0, 200),\n  executionId: e.execution && e.execution.id ? String(e.execution.id) : undefined,\n  errorSummary: message,\n  failedAt: new Date().toISOString(),\n};\nreturn [{ json: { ...signedConvexRequest(report), report } }];\n"
+      }
+    },
+    {
+      "id": "da3cf219-2d48-468c-ac5a-a1e8a551de9e",
+      "name": "Report to LendLoop (Convex)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/n8n/workflow-error",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Summarize & sign",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize & sign": {
+      "main": [
+        [
+          {
+            "node": "Report to LendLoop (Convex)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

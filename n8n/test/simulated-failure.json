@@ -1,0 +1,28 @@
+{
+  "id": "LendLoopFailTest",
+  "name": "LendLoop · TEST simulated failure",
+  "active": false,
+  "settings": { "executionOrder": "v1", "errorWorkflow": "LendLoopErrors01", "saveDataErrorExecution": "all" },
+  "nodes": [
+    {
+      "id": "5f0c7a52-0d1e-4f7b-9a10-000000000001",
+      "name": "Webhook: simulate failure",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [0, 300],
+      "webhookId": "5f0c7a52-0d1e-4f7b-9a10-000000000099",
+      "parameters": { "httpMethod": "POST", "path": "lendloop-simulate-failure", "responseMode": "onReceived", "options": {} }
+    },
+    {
+      "id": "5f0c7a52-0d1e-4f7b-9a10-000000000002",
+      "name": "Throw on purpose",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "parameters": { "jsCode": "throw new Error('Simulated failure for testing the LendLoop error handler');" }
+    }
+  ],
+  "connections": {
+    "Webhook: simulate failure": { "main": [[{ "node": "Throw on purpose", "type": "main", "index": 0 }]] }
+  }
+}
