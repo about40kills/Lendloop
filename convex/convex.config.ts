@@ -1,5 +1,6 @@
 import { defineApp } from "convex/server";
 import { v } from "convex/values";
+import rateLimiter from "@convex-dev/rate-limiter/convex.config.js";
 
 /**
  * Typed, deploy-time-validated environment variables.
@@ -20,5 +21,8 @@ const app = defineApp({
     APP_BASE_URL: v.optional(v.string()),
   },
 });
+
+// Application-level rate limiting for write endpoints (see lib/rateLimits.ts).
+app.use(rateLimiter);
 
 export default app;
