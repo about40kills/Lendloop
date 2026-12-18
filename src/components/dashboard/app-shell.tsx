@@ -112,13 +112,9 @@ function SidebarContent({ me, onNavigate }: { me: Me; onNavigate?: () => void })
           <p className="truncate text-xs text-muted-foreground">
             {me.role === "admin" ? "Administrator" : "Member"}
           </p>
+          {me.isTrustedLender && <TrustedBadge className="mt-1.5" />}
         </div>
       </div>
-      {me.isTrustedLender && (
-        <div className="px-1">
-          <TrustedBadge />
-        </div>
-      )}
     </div>
   );
 }

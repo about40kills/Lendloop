@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { credentials, requireCredentials, sessionFor } from "./helpers";
+import { createListing, credentials, deleteListing, requireCredentials, sessionFor } from "./helpers";
 
 /**
  * Full two-user loop in two isolated browser sessions:
@@ -115,40 +115,4 @@ function statusBadge(page: Page) {
 
 function loanCard(page: Page, toolName: string) {
   return page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: toolName }) });
-}
-
-async function createListing(page: Page, toolName: string) {
-  await page.goto("/dashboard/my-listings");
-  await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
-  await page.getByRole("button", { name: "List a tool" }).first().click();
-  const form = page.getByRole("dialog", { name: "List a tool" });
-  // Wait for the open animation to settle: the name field autofocuses.
-  await expect(form.getByLabel("Tool name")).toBeFocused();
-  await form.getByLabel("Tool name").fill(toolName);
-  await form.getByLabel("Description").fill("Created by the Playwright E2E suite.");
-  await form.getByRole("button", { name: "List tool" }).click();
-  // The app caps listing creation per user (burst 5, then 1 per 3 min).
-  const limited = page.getByText(/Too many requests/);
-  await expect(async () => {
-    if (await limited.isVisible()) {
-      throw new Error(`User A hit the listing rate limit: "${await limited.textContent()}". Wait and rerun.`);
-    }
-    await expect(form).toBeHidden({ timeout: 1_000 });
-  }).toPass({ timeout: 15_000 });
-  await expect(page.getByRole("heading", { name: toolName })).toBeVisible();
-}
-
-async function deleteListing(page: Page, toolName: string) {
-  try {
-    await page.goto("/dashboard/my-listings");
-    const del = page.getByRole("button", { name: `Delete ${toolName}` });
-    // Wait for the list to load; count() alone would race the skeleton.
-    await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
-    if ((await del.count()) === 0) return;
-    await del.click();
-    await page.getByRole("alertdialog").getByRole("button", { name: "Delete listing" }).click();
-    await expect(page.getByRole("heading", { name: toolName })).toHaveCount(0);
-  } catch {
-    // Cleanup is best effort; never mask the real test failure.
-  }
 }
