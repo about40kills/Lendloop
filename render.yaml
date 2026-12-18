@@ -1,0 +1,55 @@
+# Render Blueprint: n8n automation for LendLoop on the free plan.
+# Secrets marked `sync: false` are entered in the Render dashboard (or via the
+# Render API) and must match the Convex production env vars:
+#   LENDLOOP_WEBHOOK_SECRET == Convex N8N_WEBHOOK_SECRET
+#   LENDLOOP_INBOUND_SECRET == Convex N8N_INBOUND_SECRET
+services:
+  - type: web
+    name: lendloop-n8n
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./n8n/render/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    buildFilter:
+      paths:
+        - n8n/workflows/**
+        - n8n/render/**
+    envVars:
+      - key: N8N_PORT
+        value: "10000"
+      - key: N8N_PROTOCOL
+        value: https
+      - key: GENERIC_TIMEZONE
+        value: UTC
+      - key: TZ
+        value: UTC
+      - key: N8N_BLOCK_ENV_ACCESS_IN_NODE
+        value: "false"
+      - key: NODE_FUNCTION_ALLOW_BUILTIN
+        value: crypto
+      - key: N8N_DIAGNOSTICS_ENABLED
+        value: "false"
+      - key: N8N_PERSONALIZATION_ENABLED
+        value: "false"
+      - key: EXECUTIONS_DATA_PRUNE
+        value: "true"
+      - key: EXECUTIONS_DATA_MAX_AGE
+        value: "168"
+      # 512 MB instance: keep Node's heap below the limit.
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384
+      - key: LENDLOOP_CONVEX_SITE_URL
+        value: https://silent-tapir-717.convex.site
+      - key: EMAIL_FROM_ADDRESS
+        value: LendLoop <onboarding@resend.dev>
+      - key: N8N_ENCRYPTION_KEY
+        generateValue: true
+      - key: LENDLOOP_WEBHOOK_SECRET
+        sync: false
+      - key: LENDLOOP_INBOUND_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false

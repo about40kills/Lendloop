@@ -19,6 +19,9 @@ const app = defineApp({
     N8N_INBOUND_SECRET: v.optional(v.string()),
     /** Public URL of the web app, used for links in notifications. */
     APP_BASE_URL: v.optional(v.string()),
+    /** Set to "true" when n8n runs on a host that sleeps when idle (e.g. Render's
+     *  free tier): a cron then pings n8n's /healthz so it stays awake. */
+    N8N_KEEPALIVE: v.optional(v.string()),
   },
 });
 

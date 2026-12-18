@@ -11,4 +11,8 @@ crons.interval("redrive notification outbox", { minutes: 5 }, internal.notificat
 // keep them for 24h, then prune.
 crons.interval("prune webhook receipts", { hours: 1 }, internal.automation.pruneReceipts, {});
 
+// Keeps a sleep-on-idle n8n host awake so its daily schedule fires and
+// webhooks don't hit a cold start. No-op unless N8N_KEEPALIVE=true.
+crons.interval("keep n8n awake", { minutes: 10 }, internal.keepalive.pingN8n, {});
+
 export default crons;
