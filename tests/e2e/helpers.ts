@@ -53,13 +53,26 @@ export async function createListing(page: Page, toolName: string) {
   await form.getByLabel("Description").fill("Created by the Playwright E2E suite.");
   await form.getByRole("button", { name: "List tool" }).click();
   // The app caps listing creation per user (burst 5, then 1 per 3 min).
-  const limited = page.getByText(/Too many requests/);
-  await expect(async () => {
-    if (await limited.isVisible()) {
-      throw new Error(`User A hit the listing rate limit: "${await limited.textContent()}". Wait and rerun.`);
-    }
-    await expect(form).toBeHidden({ timeout: 1_000 });
-  }).toPass({ timeout: 15_000 });
+  // Race the dialog closing against the error toast, which disappears after a
+  // few seconds, so polling for it afterwards can miss it.
+  const limited = page.getByText(/Too many requests/).first();
+  const outcome = await Promise.race([
+    form
+      .waitFor({ state: "hidden", timeout: 15_000 })
+      .then(() => "created" as const)
+      .catch(() => "timeout" as const),
+    limited
+      .waitFor({ state: "visible", timeout: 15_000 })
+      .then(() => "limited" as const)
+      .catch(() => "timeout" as const),
+  ]);
+  if (outcome === "limited") {
+    throw new Error(
+      `Listing creation hit the app's rate limit ("${await limited.textContent().catch(() => "")}"). ` +
+        "Each suite run creates 3 listings as USER_A; wait a few minutes and rerun.",
+    );
+  }
+  await expect(form).toBeHidden();
   await expect(page.getByRole("heading", { name: toolName })).toBeVisible();
 }
 
