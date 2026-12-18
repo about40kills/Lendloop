@@ -38,6 +38,10 @@ services:
         value: "true"
       - key: EXECUTIONS_DATA_MAX_AGE
         value: "168"
+      # 0.1 CPU: the Code-node task runner can take over a minute to start,
+      # past the default 30s grant-token TTL.
+      - key: N8N_RUNNERS_GRANT_TOKEN_TTL
+        value: "300"
       # 512 MB instance: keep Node's heap below the limit.
       - key: NODE_OPTIONS
         value: --max-old-space-size=384
